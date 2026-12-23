@@ -1,0 +1,89 @@
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-wechat_articles}
+    volumes:
+      - gzh_database:/var/lib/postgresql/data
+      - ./docker/init-db.sql:/docker-entrypoint-initdb.d/00-init-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-wechat_articles}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # Nginx 代理 - 提供 Supabase 兼容的 URL 路径
+  nginx:
+    image: nginx:alpine
+    restart: unless-stopped
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      postgrest:
+        condition: service_started
+
+  # PostgREST - 提供 REST API (Supabase 兼容层)
+  postgrest:
+    image: postgrest/postgrest:v12.2.3
+    restart: unless-stopped
+    environment:
+      PGRST_DB_URI: "postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-wechat_articles}"
+      PGRST_DB_SCHEMAS: public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # 应用服务 - 生产模式
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      # 数据库连接 - Supabase 客户端会自动添加 /rest/v1/ 前缀
+      SUPABASE_URL: http://nginx
+      SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:?Set SUPABASE_ANON_KEY in .env}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:?Set SUPABASE_SERVICE_ROLE_KEY in .env}
+      # 直连 PostgreSQL（用于 Drizzle ORM）
+      DATABASE_URL: "postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-wechat_articles}"
+      # 应用配置
+      PORT: 5000
+      NODE_ENV: production
+      # 应用基础 URL
+      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:5020}
+      # 代理池（可选）
+      PROXY_POOL_URL: ${PROXY_POOL_URL:-}
+      # 后台管理密码
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
+      ADMIN_SESSION_SECRET: ${ADMIN_SESSION_SECRET:?Set ADMIN_SESSION_SECRET in .env}
+      # 分布式文章内容抓取 worker 令牌
+      ARTICLE_WORKER_TOKEN: ${ARTICLE_WORKER_TOKEN:?Set ARTICLE_WORKER_TOKEN in .env}
+      # 本机微信推送桥和应用内部正文任务分别鉴权，令牌不进镜像
+      WX_OFFICIAL_INGEST_TOKEN: ${WX_OFFICIAL_INGEST_TOKEN:-}
+      GZH_CRON_TOKEN: ${GZH_CRON_TOKEN:-}
+      GZH_LEGACY_ARTICLE_CONTENT_ENABLED: ${GZH_LEGACY_ARTICLE_CONTENT_ENABLED:-true}
+      DAJIALA_TOKEN: ${DAJIALA_TOKEN:-}
+      DAJIALA_ACCESS_TOKEN: ${DAJIALA_ACCESS_TOKEN:-}
+      GZH_OIDC_CLIENT_ID: ${GZH_OIDC_CLIENT_ID:-}
+      GZH_OIDC_CLIENT_SECRET: ${GZH_OIDC_CLIENT_SECRET:-}
+      GZH_OIDC_AUTH_URL: ${GZH_OIDC_AUTH_URL:-}
+      GZH_OIDC_TOKEN_URL: ${GZH_OIDC_TOKEN_URL:-}
+      GZH_OIDC_USERINFO_URL: ${GZH_OIDC_USERINFO_URL:-}
+      GZH_SESSION_SECRET: ${GZH_SESSION_SECRET:?Set GZH_SESSION_SECRET in .env}
+      # Coze API 配置
+      COZE_API_URL: ${COZE_API_URL:-https://integration.coze.cn/api/v3/chat/completions}
+      COZE_API_KEY: ${COZE_API_KEY:-}
+      COZE_DEFAULT_MODEL: ${COZE_DEFAULT_MODEL:-gpt-5-4-260305}
+    ports:
+      - "127.0.0.1:${APP_PORT:-5020}:5000"
+    depends_on:
+      nginx:
+        condition: service_started
+
+volumes:
+  gzh_database:
